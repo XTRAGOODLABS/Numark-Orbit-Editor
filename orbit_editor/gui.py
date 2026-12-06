@@ -5,6 +5,8 @@ is applied to it half a second after the last edit, and pads pressed on the Orbi
 The Sequencer page turns the Orbit into a 4-track step sequencer (sequencer.py).
 """
 import ctypes
+import json
+from pathlib import Path
 import os
 import sys
 import time
@@ -17,7 +19,7 @@ import customtkinter as ctk
 from PIL import Image, ImageDraw, ImageTk
 
 import sys
-from . import __version__, colors, presets, protocol, render, scales, sequencer
+from . import __version__, colors, presets, protocol, render, scales, sequencer, drums
 if sys.platform == "darwin":
     from . import midi_mac as midi_win
 else:
@@ -31,23 +33,23 @@ from .scales import ScaleSetting
 # Same look as the nanoKONTROL 2 and Swing editors, from the macOS (light) system colours:
 # window #ececec, white content, a light toolbar, white push buttons with a hairline border,
 # system blue for accents and selections, labels in black at 85 / 50 %.
-BG = "#ececec"            # window background
-TOOLBAR = "#f6f6f6"       # header
-CARD = "#ffffff"          # content
-BUTTON = "#ffffff"        # push button, with a BUTTON_EDGE border
-BUTTON_HOVER = "#f6f6f6"
-BUTTON_EDGE = "#cfcfcf"
-TRACK = "#e3e3e3"         # segmented control track
-EDGE = "#d9d9d9"          # separators
-TEXT = "#262626"          # labels: black 85 %
-MUTED = "#808080"         # secondary labels: black 50 %
-DIM = "#a6a6a6"
+BG = ("#ececec", "#191b20")            # window background
+TOOLBAR = ("#f6f6f6", "#22252b")       # header
+CARD = ("#ffffff", "#292c33")          # content
+BUTTON = ("#ffffff", "#353943")        # push button, with a BUTTON_EDGE border
+BUTTON_HOVER = ("#f6f6f6", "#414652")
+BUTTON_EDGE = ("#cfcfcf", "#515866")
+TRACK = ("#e3e3e3", "#202329")         # segmented control track
+EDGE = ("#d9d9d9", "#464b56")          # separators
+TEXT = ("#262626", "#f1f3f7")          # labels: black 85 %
+MUTED = ("#808080", "#b2b8c4")         # secondary labels: black 50 %
+DIM = ("#a6a6a6", "#969eac")
 ACCENT = "#007aff"        # system blue
 ACCENT_HOVER = "#1a88ff"
 SELECTED = "#0063e1"
-OK = "#1f9d3a"
-WARN = "#c26a00"
-ERROR = "#d70015"
+OK = ("#1f9d3a", "#61dc87")
+WARN = ("#c26a00", "#d67a20")
+ERROR = ("#d70015", "#ff747d")
 ACCEL_LR = "#e0a800"      # the Orbit's fixed accelerometer light colors
 ACCEL_UD = "#2f7df6"
 FONT_CHOICES = ("Inter", "Segoe UI")
@@ -172,7 +174,7 @@ class ImageView(tk.Canvas):
     """A canvas showing one Pillow image; redrawn only when the image changes."""
 
     def __init__(self, master, width, height, bg=CARD):
-        super().__init__(master, width=width, height=height, bg=bg, highlightthickness=0, bd=0)
+        super().__init__(master, width=width, height=height, bg=bg[int(ctk.get_appearance_mode()=="Dark")] if isinstance(bg, tuple) else bg, highlightthickness=0, bd=0)
         self._photo = None
         self._item = None
 
@@ -197,11 +199,15 @@ class App(ctk.CTkFrame):
         self.port_lister, self.loopmidi_check, self.open_url = port_lister, loopmidi_check, open_url
         self._save_seq_settings = save_seq_settings
         self.seq_settings = sequencer.load_settings() if seq_settings is None else dict(seq_settings)
+        self.dark_mode = self.seq_settings.get("appearance", "dark" if sys.platform == "darwin" else "light") == "dark"
+        ctk.set_appearance_mode("dark" if self.dark_mode else "light")
+        render.set_dark_mode(self.dark_mode)
         self.seq = sequencer.Sequencer()
         self.seq.load_dict(self.seq_settings.get("pattern", {}))
         self.seq_output = self.seq_settings.get("output")
         self.seq_clock = self.seq_settings.get("clock")
         self.seq_on = False
+        self._audition = None
         self._seq_config = None       # the mapping the Orbit holds while the sequencer runs
         self._seq_saved = (self.seq.version, self.seq_output, self.seq_clock)
         self._seq_changed_at = None
@@ -296,11 +302,13 @@ class App(ctk.CTkFrame):
         for key, command in (("open", self.open_file), ("save", self.save_file), ("factory", self.load_factory)):
             ctk.CTkButton(actions, text=t(key), width=90, command=command, **plain).pack(side="left", padx=(0, 6))
         ctk.CTkFrame(actions, fg_color="transparent", width=6, height=1).pack(side="left")
-        self.status_button = ctk.CTkButton(actions, text="", width=320, height=34, corner_radius=7,
+        self.status_button = ctk.CTkButton(actions, text="", width=230, height=34, corner_radius=7,
                                            fg_color=BUTTON, hover_color=BUTTON_HOVER, border_width=1,
                                            border_color=BUTTON_EDGE, font=(FONT, 13, "bold"),
                                            command=self.on_status_click)
         self.status_button.pack(side="left")
+        self.theme_button = ctk.CTkButton(actions, text="Light" if self.dark_mode else "Dark", width=76, command=self.toggle_theme, **plain)
+        self.theme_button.pack(side="left", padx=(6, 0))
 
         body = ctk.CTkFrame(self, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=22, pady=(16, 0))
@@ -338,6 +346,21 @@ class App(ctk.CTkFrame):
         self.message.pack(side="left", fill="x", expand=True)
         ctk.CTkLabel(footer, text=f"{t('disclaimer')}   v{__version__}", font=(FONT, 11),
                      text_color=DIM).pack(side="right")
+
+    def toggle_theme(self):
+        self.dark_mode = not self.dark_mode
+        ctk.set_appearance_mode("dark" if self.dark_mode else "light")
+        render.set_dark_mode(self.dark_mode)
+        for canvas in (self.grid_view, self.wheel_view, self.bar_view, self.step_view):
+            canvas.configure(bg=CARD[int(self.dark_mode)])
+        self.theme_button.configure(text="Light" if self.dark_mode else "Dark")
+        self._shown.pop("grid", None)
+        self._shown.pop("color", None)
+        self._shown.pop("seq_grid", None)
+        self.refresh()
+        self.refresh_sequencer()
+        self.seq_settings["appearance"] = "dark" if self.dark_mode else "light"
+        self._store_seq_settings()
 
     def _build_pad_editor(self, card):
         t = self.t
@@ -573,6 +596,36 @@ class App(ctk.CTkFrame):
         self.seq_help = self._label(top, t("seq_help"), size=11, anchor="w", justify="left", wraplength=1100)
         self.seq_bottom = ctk.CTkFrame(top, fg_color="transparent", height=14)
         self.seq_bottom.pack(fill="x", padx=12)   # inset, so it does not paint over the card's rounded edge
+
+        drum_card = self._card(parent)
+        drum_card.pack(fill="x", pady=(8, 0))
+        tools = ctk.CTkFrame(drum_card, fg_color="transparent")
+        tools.pack(fill="x", padx=12, pady=(6, 2))
+        self._label(tools, "Drum sounds", muted=False).pack(side="left")
+        for label, command in (("Import kit", lambda: self._drum_path("kit")),
+                               ("Save pattern", lambda: self._drum_path("save")),
+                               ("Load pattern", lambda: self._drum_path("load"))):
+            ctk.CTkButton(tools, text=label, width=105, height=26, command=command, **PUSH).pack(side="right", padx=3)
+        self.live_switch = ctk.CTkSwitch(tools, text="Live pads (1–4 tracks, 5–12 sounds)", command=self._live_changed)
+        self.live_switch.pack(side="right", padx=8)
+        mixer = ctk.CTkFrame(drum_card, fg_color="transparent")
+        mixer.pack(fill="x", padx=12, pady=(2, 8))
+        self.sound_menus, self.volume_sliders, self.preview_buttons = [], [], []
+        for tr in range(sequencer.TRACKS):
+            strip = ctk.CTkFrame(mixer, fg_color="transparent")
+            strip.pack(side="left", fill="x", expand=True, padx=4)
+            self._label(strip, f"Track {tr+1}", size=11).pack(side="left")
+            menu = self._option(strip, ["Select kit"], lambda value, t=tr: self._sound_selected(t, value), width=142)
+            menu.pack(side="left", padx=3)
+            self.sound_menus.append(menu)
+            preview = ctk.CTkButton(strip, text="▶", width=30, height=28, command=lambda t=tr: self._preview_sound(t), **PUSH)
+            preview.pack(side="left", padx=3)
+            self.preview_buttons.append(preview)
+            slider = ctk.CTkSlider(strip, from_=0, to=100, number_of_steps=100, width=62,
+                                   command=lambda value, t=tr: self.seq_runner.post(self.seq.set_volume, t, int(value)))
+            slider.set(self.seq.volumes[tr])
+            slider.pack(side="left", padx=3)
+            self.volume_sliders.append(slider)
 
         grid_card = self._card(parent)
         grid_card.pack(fill="x", pady=(12, 0))
@@ -952,16 +1005,21 @@ class App(ctk.CTkFrame):
         except OSError:
             return [], []
         keep = lambda names: [n for n in names if n and midi_win.find_port([n]) is None]
-        return keep(outs), keep(ins)
+        return drums.names() + keep(outs), keep(ins)
 
     def refresh_seq_ports(self):
         outs, ins = self.seq_ports()
         internal = self.t("internal_clock")
+        if not self.seq_output and drums.names():
+            self.seq_output = drums.names()[0]
+        if not self.seq_clock:
+            self.seq_clock = sequencer.INTERNAL
         self.seq_out_menu.configure(values=outs or [self.t("choose_port")])
         self.seq_clock_menu.configure(values=[internal] + ins)
         self.seq_out_menu.set(self.seq_output or self.t("choose_port"))
         self.seq_clock_menu.set(internal if self.seq_clock == sequencer.INTERNAL
                                 else self.seq_clock or self.t("choose_port"))
+        self._refresh_drum_controls()
         installed = self.loopmidi_check()
         if installed:
             self.seq_notice.pack_forget()
@@ -970,6 +1028,95 @@ class App(ctk.CTkFrame):
             self.seq_help.pack_forget()
             self.seq_notice.pack(fill="x", padx=18, pady=(6, 0), before=self.seq_bottom)
 
+    def _refresh_drum_controls(self):
+        kit = self.seq_output in drums.names()
+        labels = drums.labels(self.seq_output) if kit else []
+        for tr, menu in enumerate(self.sound_menus):
+            menu.configure(values=labels or ["Select kit"], state="normal" if kit else "disabled")
+            idx = drums.note_index(self.seq_output, self.seq.notes[tr]) if kit else None
+            menu.set(labels[idx] if idx is not None and idx < len(labels) else "Select sound")
+            self.preview_buttons[tr].configure(state="normal" if kit else "disabled")
+            self.volume_sliders[tr].set(self.seq.volumes[tr])
+        self.live_switch.configure(state="normal" if kit else "disabled")
+        if not kit:
+            self.live_switch.deselect()
+            self.seq_runner.post(self.seq.set_live_pads, False)
+
+    def _live_changed(self):
+        self.seq_runner.post(self.seq.set_live_pads, bool(self.live_switch.get()) and self.seq_output in drums.names())
+
+    def _sound_selected(self, track, value):
+        labels = drums.labels(self.seq_output)
+        if value in labels:
+            self.seq_runner.post(self.seq.set_note, track, 48 + labels.index(value))
+            self._preview_sound(track, 48 + labels.index(value))
+
+    def _preview_sound(self, track, note=None):
+        if self.seq_output not in drums.names():
+            return
+        if self.seq_on:
+            self.seq_runner.post(self.seq.preview, track)
+            return
+        try:
+            if self._audition is None or self._audition.name != self.seq_output:
+                if self._audition is not None:
+                    self._audition.close()
+                self._audition = drums.DrumPort(self.seq_output)
+            self._audition.send_short(0x90, self.seq.notes[track] if note is None else note,
+                                      self.seq.scaled_velocity(track, 100))
+        except OSError as e:
+            self.show(str(e), ERROR)
+
+    def _drum_path(self, mode):
+        panel = ctk.CTkToplevel(self.master)
+        panel.title({"kit":"Import WAV kit", "save":"Save drum pattern", "load":"Load drum pattern"}[mode])
+        panel.geometry("620x200")
+        panel.transient(self.master)
+        self._label(panel, "Folder containing eight WAVs" if mode == "kit" else "Pattern JSON file path").pack(pady=12)
+        entry = ctk.CTkEntry(panel, width=560)
+        entry.pack(pady=6)
+        entry.insert(0, str(Path.home() / "Desktop" / ("pattern.json" if mode != "kit" else "")))
+        msg = self._label(panel, "", wraplength=560)
+        msg.pack(pady=6)
+        def submit(event=None):
+            try:
+                path = Path(entry.get()).expanduser()
+                if mode == "kit":
+                    if self.seq_on:
+                        raise ValueError("Stop the sequencer before importing a kit.")
+                    self.set_seq_output(drums.import_kit(path))
+                    self.refresh_seq_ports()
+                elif mode == "save":
+                    if path.suffix.lower() != ".json":
+                        path = path.with_suffix(".json")
+                    with path.open("x", encoding="utf-8") as f:
+                        json.dump({"format":"orbit-drum-pattern-v1", "kit":self.seq_output,
+                                   "pattern":self.seq.to_dict()}, f, indent=2)
+                else:
+                    if self.seq_on:
+                        raise ValueError("Stop the sequencer before loading a pattern.")
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                    if data.get("format") != "orbit-drum-pattern-v1":
+                        raise ValueError("Not an Orbit drum pattern.")
+                    pattern = data["pattern"]
+                    if not isinstance(pattern, dict) or len(pattern.get("steps", [])) != 4 or any(len(r) != 16 for r in pattern["steps"]) or len(pattern.get("notes", [])) != 4:
+                        raise ValueError("Invalid pattern.")
+                    if not self.seq.load_dict(pattern):
+                        raise ValueError("Invalid pattern values.")
+                    if data.get("kit") in drums.names():
+                        self.set_seq_output(data["kit"])
+                    self.refresh_seq_ports()
+                    self._shown.clear()
+                    self.refresh_sequencer()
+                self._store_seq_settings()
+                self.show("Done: " + str(path), OK)
+                panel.destroy()
+            except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+                msg.configure(text=str(e), text_color=ERROR)
+        ctk.CTkButton(panel, text="Continue", command=submit).pack(pady=4)
+        entry.bind("<Return>", submit)
+        entry.focus_set()
+
     def download_loopmidi(self):
         self.open_url(sequencer.LOOPMIDI_URL)
         self.show(self.t("loopmidi_opened"))
@@ -977,6 +1124,10 @@ class App(ctk.CTkFrame):
     def set_seq_output(self, name):
         if name != self.t("choose_port"):
             self.seq_output = name
+            if name in drums.names():
+                self.seq_clock = sequencer.INTERNAL
+                self.seq_clock_menu.set(self.t("internal_clock"))
+            self._refresh_drum_controls()
 
     def set_seq_clock(self, name):
         self.seq_clock = sequencer.INTERNAL if name == self.t("internal_clock") else name
@@ -1119,6 +1270,7 @@ class App(ctk.CTkFrame):
             self._show(f"seq_solo{track}", seq.solo[track], lambda v, r=row: r["solo"].configure(
                 fg_color=ACCENT if v else BUTTON, hover_color=ACCENT_HOVER if v else BUTTON_HOVER,
                 border_color=ACCENT if v else BUTTON_EDGE, text_color="#ffffff" if v else TEXT))
+        self._show("drum_controls", (self.seq_output, tuple(seq.notes), tuple(seq.volumes)), lambda _: self._refresh_drum_controls())
         self._show("seq_grid", (seq.version, seq.position), lambda _: self._draw_steps())
 
     def _draw_steps(self):
@@ -1132,7 +1284,7 @@ class App(ctk.CTkFrame):
                                      sequencer.velocity_level(seq.velocity[track][step])) if on else 0
                 row.append((color, str(seq.velocity[track][step]) if on else ""))
             cells.append(tuple(row))
-        self.step_view.show(render.step_grid(tuple(cells), seq.position, self.s, background=(255, 255, 255)))
+        self.step_view.show(render.step_grid(tuple(cells), seq.position, self.s, background=(41, 44, 51) if self.dark_mode else (255, 255, 255)))
 
     def _repaint_pads_soon(self):
         """Light the pattern again once the Orbit listens: it drops what arrives right after it sent a dump."""
@@ -1165,7 +1317,56 @@ class App(ctk.CTkFrame):
     def _file_types(self):
         return [(self.t("file_types_json"), "*.json"), (self.t("file_types_syx"), "*.syx")]
 
+    def _mac_path_panel(self, saving):
+        """Nonmodal path entry: avoids native Tk file dialogs on macOS."""
+        existing = getattr(self, "_path_panel", None)
+        if existing is not None and existing.winfo_exists():
+            existing.lift()
+            return
+        panel = ctk.CTkToplevel(self.master)
+        self._path_panel = panel
+        panel.title("Save mapping" if saving else "Open mapping")
+        panel.geometry("620x220")
+        panel.transient(self.master)
+        panel.resizable(False, False)
+        ctk.CTkLabel(panel, text="Enter a full path (.json or .syx)").pack(padx=20, pady=(18, 5), anchor="w")
+        entry = ctk.CTkEntry(panel, width=570)
+        entry.pack(padx=20, pady=5, fill="x")
+        name = "Orbit Mapping " + time.strftime("%Y-%m-%d %H%M%S") + ".json"
+        entry.insert(0, os.path.join(os.path.expanduser("~/Documents"), name if saving else ""))
+        message = ctk.CTkLabel(panel, text="", text_color=ERROR, wraplength=550)
+        message.pack(padx=20, pady=4)
+        buttons = ctk.CTkFrame(panel, fg_color="transparent")
+        buttons.pack(pady=5)
+        def submit(event=None):
+            path = os.path.abspath(os.path.expanduser(entry.get().strip()))
+            try:
+                if saving:
+                    if not os.path.splitext(path)[1]:
+                        path += ".json"
+                    if os.path.exists(path):
+                        raise OSError("File already exists. Choose a new filename.")
+                    presets.save(path, self.state.config, self.state.scales)
+                    self.show(self.t("saved", path=path), OK)
+                else:
+                    config, bank_scales = presets.load_with_scales(path)
+                    self.state.set_config(config, dirty=True, bank_scales=bank_scales)
+                    self.show(self.t("opened", path=path), OK)
+                    self.refresh()
+            except (ProtocolError, OSError) as e:
+                message.configure(text=str(e))
+                return
+            panel.destroy()
+        ctk.CTkButton(buttons, text="Save" if saving else "Open", command=submit).pack(side="left", padx=6)
+        ctk.CTkButton(buttons, text="Cancel", command=panel.destroy).pack(side="left", padx=6)
+        entry.bind("<Return>", submit)
+        panel.bind("<Escape>", lambda event: panel.destroy())
+        entry.focus_set()
+
     def open_file(self):
+        if sys.platform == "darwin" and self.ask_open is filedialog.askopenfilename:
+            self._mac_path_panel(False)
+            return
         path = self.ask_open(filetypes=self._file_types())
         if not path:
             return
@@ -1178,13 +1379,18 @@ class App(ctk.CTkFrame):
         self.refresh()
 
     def save_file(self):
-        path = self.ask_save(filetypes=self._file_types(), defaultextension=".json")
-        if not path:
+        if sys.platform == "darwin" and self.ask_save is filedialog.asksaveasfilename:
+            self._mac_path_panel(True)
             return
         try:
+            path = self.ask_save(filetypes=self._file_types(), defaultextension=".json")
+            if not path:
+                return
+            if not os.path.splitext(path)[1]:
+                path += ".json"
             presets.save(path, self.state.config, self.state.scales)
             self.show(self.t("saved", path=path), OK)
-        except (ProtocolError, OSError) as e:
+        except (ProtocolError, OSError, tk.TclError) as e:
             self.show(self.t("error", err=e), ERROR)
 
     def load_factory(self):
@@ -1195,6 +1401,8 @@ class App(ctk.CTkFrame):
         self.refresh()
 
     def on_close(self):
+        if self._audition is not None:
+            self._audition.close()
         self.stop_sequencer()   # gives the Orbit back the user's mapping
         self._autosave_sequencer(force=True)
         self.link.stop()   # applies any change still waiting before closing the port
@@ -1202,7 +1410,7 @@ class App(ctk.CTkFrame):
 
 
 def main(lang=None):
-    ctk.set_appearance_mode("light")
+    ctk.set_appearance_mode(sequencer.load_settings().get("appearance", "dark" if sys.platform == "darwin" else "light"))
     ctk.set_default_color_theme("blue")
     root = ctk.CTk(fg_color=BG)
     _load_fonts()

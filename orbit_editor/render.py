@@ -299,3 +299,15 @@ def level_at(x, width):
     """Click position along the brightness bar -> nearest level 1..3."""
     pos = x / width
     return min(range(3), key=lambda i: abs(BAR_STOPS[i] - pos)) + 1
+
+
+
+def set_dark_mode(dark):
+    """Re-theme neutral graphics without changing any actual MIDI pad colors."""
+    global PANEL, PANEL_EDGE, PAD_OFF, MUTED
+    PANEL = (34, 37, 43) if dark else (245, 245, 247)
+    PANEL_EDGE = (70, 75, 86) if dark else (217, 217, 217)
+    PAD_OFF = (56, 61, 72) if dark else (226, 226, 230)
+    MUTED = (178, 184, 196) if dark else (128, 128, 128)
+    for cache in (_panel, _tile, _step_tile, _step_numbers):
+        cache.cache_clear()

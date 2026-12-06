@@ -39,7 +39,7 @@ import threading
 import time
 
 import sys
-from . import colors, protocol, scales
+from . import colors, protocol, scales, drums
 if sys.platform == "darwin":
     from . import midi_mac as midi_win
 else:
@@ -168,6 +168,8 @@ class Sequencer:
         self.steps = [[False] * STEPS for _ in range(TRACKS)]
         self.velocity = [[VELOCITY] * STEPS for _ in range(TRACKS)]
         self.notes = list(DEFAULT_NOTES)
+        self.volumes = [100] * TRACKS
+        self.live_pads = False
         self.channels = [DEFAULT_CHANNEL] * TRACKS
         self.solo = [False] * TRACKS
         self.mute = [False] * TRACKS  # K1-K4 on the Orbit, or the M buttons in the window
@@ -200,11 +202,12 @@ class Sequencer:
                 "swing": self.swing, "swing_eighths": int(self.swing_eighths), "tempo": self.tempo,
                 "solo": [int(s) for s in self.solo], "mute": [int(m) for m in self.mute],
                 "filter_cc": self.filter_cc,
-                "selected": self.selected}
+                "selected": self.selected, "volumes": list(self.volumes)}
 
     def load_dict(self, data):
         try:
             steps = [[bool(s) for s in row][:STEPS] for row in data["steps"]][:TRACKS]
+            volumes = [min(100, max(0, int(v))) for v in data.get("volumes", [100]*TRACKS)][:TRACKS]
             notes = [min(127, max(0, int(n))) for n in data["notes"]][:TRACKS]
             channels = [min(15, max(0, int(c))) for c in data.get("channels", [])][:TRACKS]
             solo = [bool(s) for s in data.get("solo", [])][:TRACKS]
@@ -217,12 +220,13 @@ class Sequencer:
             eighths = bool(data.get("swing_eighths", False))
             tempo = min(MAX_TEMPO, max(MIN_TEMPO, int(data.get("tempo", DEFAULT_TEMPO))))
         except (KeyError, TypeError, ValueError):
-            return
+            return False
         for t, row in enumerate(steps):
             self.steps[t][:len(row)] = row
         for t, row in enumerate(velocity):
             self.velocity[t][:len(row)] = row
         self.notes[:len(notes)] = notes
+        self.volumes[:len(volumes)] = volumes
         self.channels[:len(channels)] = channels
         self.solo[:len(solo)] = solo
         self.mute[:len(mute)] = mute
@@ -232,6 +236,7 @@ class Sequencer:
         self.tempo = tempo
         self.selected = min(TRACKS - 1, max(0, selected))
         self.version += 1
+        return True
 
     # ------------------------------------------------------------------ LEDs
 
@@ -296,6 +301,19 @@ class Sequencer:
         self.version += 1
         return [self._led(track, s) for s in range(STEPS)]
 
+    def set_volume(self, track, volume):
+        self.volumes[track] = min(100, max(0, int(volume)))
+        self.version += 1
+        return []
+
+    def set_live_pads(self, enabled):
+        self.live_pads = bool(enabled)
+        self._held.clear()
+        return []
+
+    def scaled_velocity(self, track, velocity):
+        return round(velocity * self.volumes[track] / 100)
+
     def set_note(self, track, note):
         note = min(127, max(0, int(note)))
         if self.notes[track] != note:
@@ -350,7 +368,7 @@ class Sequencer:
         actions = self.end_preview()
         channel, note = self.channels[track], self.notes[track]
         self._previewing.append((channel, note))
-        return actions + [("out", 0x90 | channel, note, VELOCITY), ("preview",)]
+        return actions + [("out", 0x90 | channel, note, self.scaled_velocity(track, VELOCITY)), ("preview",)]
 
     def end_preview(self):
         actions = [("out", 0x80 | channel, note, 0) for channel, note in self._previewing]
@@ -381,6 +399,14 @@ class Sequencer:
             return self._filter(data2)
         is_pad = kind in (0x80, 0x90) and channel < TRACKS and FIRST_NOTE <= data1 < FIRST_NOTE + STEPS
         if is_pad:
+            if self.live_pads:
+                if kind == 0x90 and data2 > 0:
+                    step = data1 - FIRST_NOTE
+                    if step < TRACKS:
+                        return self.preview(step)
+                    if step < 12:
+                        return [("out", 0x90 | channel, 48 + step - TRACKS, data2)]
+                return []
             return self._pad(channel, data1 - FIRST_NOTE, kind == 0x90 and data2 > 0)
         if kind == 0xB0 and channel < TRACKS and data1 in WHEEL_CCS:
             return self._turn(channel, wheel_delta(data2))
@@ -497,7 +523,10 @@ class Sequencer:
         for track in range(TRACKS):
             if self.steps[track][s] and self._audible(track):
                 channel, note = self.channels[track], self.notes[track]
-                actions.append(("out", 0x90 | channel, note, self.velocity[track][s]))
+                velocity = self.scaled_velocity(track, self.velocity[track][s])
+                if not velocity:
+                    continue
+                actions.append(("out", 0x90 | channel, note, velocity))
                 self._sounding.append((channel, note, self._ticks + min(GATE_TICKS, self.repeat or GATE_TICKS)))
 
     def _tick(self):
@@ -579,11 +608,14 @@ class SequencerRunner:
         """Open the ports by name and start; with no clock_name the internal clock runs at seq.tempo.
         Raises midi_win.MidiError if a port cannot be opened."""
         ins, outs = self.lister()
-        if out_name not in outs:
+        if out_name not in outs and out_name not in drums.names():
             raise midi_win.MidiError(f"MIDI output not found: {out_name}")
         if clock_name is not None and clock_name not in ins:
             raise midi_win.MidiError(f"MIDI input not found: {clock_name}")
-        self._out = self.opener(None, outs.index(out_name))
+        try:
+            self._out = drums.DrumPort(out_name) if out_name in drums.names() else self.opener(None, outs.index(out_name))
+        except OSError as e:
+            raise midi_win.MidiError(str(e)) from e
         if clock_name is not None:
             try:
                 self._in = self.opener(ins.index(clock_name), None)
