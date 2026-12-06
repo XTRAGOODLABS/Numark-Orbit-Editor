@@ -16,7 +16,12 @@ from tkinter import font as tkfont
 import customtkinter as ctk
 from PIL import Image, ImageDraw, ImageTk
 
-from . import __version__, colors, midi_win, presets, protocol, render, scales, sequencer
+import sys
+from . import __version__, colors, presets, protocol, render, scales, sequencer
+if sys.platform == "darwin":
+    from . import midi_mac as midi_win
+else:
+    from . import midi_win
 from .editor import EditorState
 from .i18n import Translator
 from .link import OrbitLink
@@ -1220,3 +1225,4 @@ def main(lang=None):
 
 if __name__ == "__main__":
     main()
+

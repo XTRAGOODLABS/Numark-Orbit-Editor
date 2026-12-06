@@ -12,7 +12,12 @@ import os
 import sys
 from datetime import datetime
 
-from . import colors, device, midi_win, presets, protocol
+import sys
+from . import colors, device, presets, protocol
+if sys.platform == "darwin":
+    from . import midi_mac as midi_win
+else:
+    from . import midi_win
 from .protocol import ProtocolError
 
 CONFIRM_WORD = "YES"
@@ -132,3 +137,4 @@ def main(argv=None, opener=midi_win.open_orbit, lister=midi_win.list_ports,
 
 if __name__ == "__main__":
     sys.exit(main())
+

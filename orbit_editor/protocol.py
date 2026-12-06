@@ -64,6 +64,7 @@ class Knob:
     channel: int = 0
     cc: int = 1
     relative: bool = False  # False = absolute, True = relative
+    extra_flags: int = 0  # observed opaque bit 0x20; preserve without interpreting
 
 
 @dataclass
@@ -102,6 +103,8 @@ class OrbitConfig:
                 _check_range(knob.channel, 0, 15, where + " channel")
                 _check_range(knob.cc, 0, 127, where + " cc")
                 _check_bool(knob.relative, where + " relative")
+                if knob.extra_flags not in (0, 32):
+                    raise ProtocolError(where + " unsupported extra flags")
             for a, axis in enumerate(bank.axes, 1):
                 where = f"bank {b} axis {a}"
                 _check_range(axis.channel, 0, 15, where + " channel")
@@ -141,7 +144,7 @@ def encode_payload(config):
         for pad in bank.pads:
             pads += bytes([(MODE_BIT if pad.toggle else 0) | pad.channel, pad.note, pad.color])
         for knob in bank.knobs:
-            knobs += bytes([(MODE_BIT if knob.relative else 0) | knob.channel, knob.cc])
+            knobs += bytes([(MODE_BIT if knob.relative else 0) | knob.channel | knob.extra_flags, knob.cc])
         for axis in bank.axes:
             axes += bytes([axis.channel, axis.cc])
     return bytes(pads + knobs + axes)
@@ -164,9 +167,9 @@ def decode_payload(data):
         for k in range(KNOBS_PER_BANK):
             i = KNOBS_OFFSET + (b * KNOBS_PER_BANK + k) * KNOB_SIZE
             mode_chan, cc = data[i:i + KNOB_SIZE]
-            _check_mode_chan(mode_chan, f"bank {b + 1} knob {k + 1}")
+            _check_mode_chan(mode_chan & ~0x20, f"bank {b + 1} knob {k + 1}")
             _check_range(cc, 0, 127, f"bank {b + 1} knob {k + 1} cc")
-            bank.knobs[k] = Knob(mode_chan & CHANNEL_MASK, cc, bool(mode_chan & MODE_BIT))
+            bank.knobs[k] = Knob(mode_chan & CHANNEL_MASK, cc, bool(mode_chan & MODE_BIT), mode_chan & 0x20)
         for a in range(AXES_PER_BANK):
             i = AXES_OFFSET + (b * AXES_PER_BANK + a) * AXIS_SIZE
             channel, cc = data[i:i + AXIS_SIZE]
@@ -222,3 +225,4 @@ def note_name(note):
     """MIDI note number -> name, with note 36 = C1 (the Orbit's first factory pad)."""
     _check_range(note, 0, 127, "note")
     return f"{NOTE_NAMES[note % 12]}{note // 12 - 2}"
+

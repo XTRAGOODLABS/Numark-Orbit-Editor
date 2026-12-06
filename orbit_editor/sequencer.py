@@ -38,7 +38,12 @@ import queue
 import threading
 import time
 
-from . import colors, midi_win, protocol, scales
+import sys
+from . import colors, protocol, scales
+if sys.platform == "darwin":
+    from . import midi_mac as midi_win
+else:
+    from . import midi_win
 
 TRACKS = protocol.NUM_BANKS
 STEPS = protocol.PADS_PER_BANK
@@ -85,6 +90,8 @@ UNINSTALL_KEYS = (r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
 
 
 def loopmidi_installed():
+    if sys.platform == "darwin":
+        return True
     """True when loopMIDI is installed (it is only needed to send the sequencer to a DAW). Its license
     forbids redistributing it, so the editor links to its download page instead of bundling it."""
     try:
@@ -761,3 +768,4 @@ def decode_backup(text):
         return protocol.decode_payload(bytes.fromhex(text))
     except (TypeError, ValueError):
         return None
+

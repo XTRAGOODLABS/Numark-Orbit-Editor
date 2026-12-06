@@ -23,7 +23,7 @@ def to_dict(config, bank_scales=None):
                       "mode": "toggle" if p.toggle else "momentary", "color": p.color}
                      for p in bank.pads],
             "knobs": [{"channel": k.channel + 1, "cc": k.cc,
-                       "mode": "relative" if k.relative else "absolute"}
+                       "mode": "relative" if k.relative else "absolute", "extra_flags": k.extra_flags}
                       for k in bank.knobs],
             "accelerometer": [{"channel": a.channel + 1, "cc": a.cc} for a in bank.axes],
         }
@@ -65,7 +65,7 @@ def from_dict(data):
             banks.append(Bank(
                 pads=[Pad(_channel(p), p["note"], _mode(p, "toggle", "momentary"), p["color"])
                       for p in b["pads"]],
-                knobs=[Knob(_channel(k), k["cc"], _mode(k, "relative", "absolute"))
+                knobs=[Knob(_channel(k), k["cc"], _mode(k, "relative", "absolute"), k.get("extra_flags", 0))
                        for k in b["knobs"]],
                 axes=[Axis(_channel(a), a["cc"]) for a in b["accelerometer"]],
             ))
@@ -150,3 +150,4 @@ def save(path, config, bank_scales=None):
         save_json(path, config, bank_scales)
     else:
         save_syx(path, config)
+

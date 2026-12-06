@@ -17,7 +17,12 @@ import queue
 import threading
 import time
 
-from . import device, midi_win
+import sys
+from . import device
+if sys.platform == "darwin":
+    from . import midi_mac as midi_win
+else:
+    from . import midi_win
 
 POLL_INTERVAL = 1.0
 WRITE_DELAY = 0.5
@@ -194,3 +199,4 @@ class OrbitLink:
                 port.close()
             except (midi_win.MidiError, OSError):
                 pass
+
